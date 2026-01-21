@@ -5,7 +5,7 @@ import type { NodeDefinition, EdgeDefinition, Asset, Timeseries } from "@cognite
 interface Connection {
   from: string;
   to: string;
-  type: "edge" | "asset-relation" | "timeseries-asset" | "node-asset" | "node-timeseries";
+  type: "edge" | "asset-relation" | "timeseries-asset" | "node-asset" | "node-timeseries" | "direct-relation";
 }
 
 interface GraphNode {
@@ -110,14 +110,20 @@ export function GraphVisualization({
     // Build links from connections
     const links: GraphLink[] = connections
       .map((conn) => {
-        const fromNode = nodeMap.get(conn.from);
-        const toNode = nodeMap.get(conn.to);
+        // Handle both formats: "node:space:externalId" and "space:externalId"
+        const fromId = conn.from.startsWith("node:") ? conn.from : `node:${conn.from}`;
+        const toId = conn.to.startsWith("node:") ? conn.to : `node:${conn.to}`;
+        
+        const fromNode = nodeMap.get(fromId);
+        const toNode = nodeMap.get(toId);
 
         if (fromNode && toNode) {
           // Determine link color based on connection type
           let color = "rgba(100, 100, 100, 0.3)";
           if (conn.type === "edge") {
             color = "rgba(59, 130, 246, 0.5)"; // Blue for data model edges
+          } else if (conn.type === "direct-relation") {
+            color = "rgba(16, 185, 129, 0.5)"; // Green for direct relations
           } else if (conn.type === "asset-relation") {
             color = "rgba(16, 185, 129, 0.5)"; // Green for asset hierarchy
           } else if (conn.type === "timeseries-asset") {
@@ -129,8 +135,8 @@ export function GraphVisualization({
           }
 
           return {
-            source: conn.from,
-            target: conn.to,
+            source: fromId,
+            target: toId,
             type: conn.type,
             color,
           };

@@ -70,7 +70,39 @@ export function useInstances(
         cursor = nodesResponse.nextCursor;
       } while (cursor && nodes.length < limit);
 
-      // Get all node IDs for edge filtering
+      // Fetch assets from data modeling view (ecdm_model:Asset:1.0.0) BEFORE edge filtering
+      // so asset nodes can be included in connection detection
+      const assetNodes: NodeDefinition[] = [];
+      try {
+        let assetCursor: string | undefined = undefined;
+        do {
+          const assetNodesResponse = await client.instances.list({
+            instanceType: "node",
+            limit: maxLimit,
+            cursor: assetCursor,
+            sources: [
+              {
+                source: {
+                  externalId: "Asset",
+                  space: "ecdm_model",
+                  type: "view",
+                  version: "1.0.0",
+                },
+              },
+            ],
+          });
+
+          assetNodes.push(...assetNodesResponse.items);
+          assetCursor = assetNodesResponse.nextCursor;
+        } while (assetCursor && assetNodes.length < limit);
+
+        // Add asset nodes to the main nodes array so they're included in the graph
+        nodes.push(...assetNodes);
+      } catch (error) {
+        console.warn("Failed to fetch assets from view:", error);
+      }
+
+      // Get all node IDs for edge filtering (now includes asset nodes)
       const nodeIds = new Set(
         nodes.map((node) => `${node.space}:${node.externalId}`)
       );
@@ -91,53 +123,240 @@ export function useInstances(
         cursor = edgesResponse.nextCursor;
       } while (cursor && allEdges.length < edgeFetchLimit);
 
-      // Filter edges to only those connecting nodes in our set (and optionally in the selected space)
-      const edges = allEdges.filter((edge) => {
-        const startId = `${edge.startNode.space}:${edge.startNode.externalId}`;
-        const endId = `${edge.endNode.space}:${edge.endNode.externalId}`;
-        const connectsOurNodes = nodeIds.has(startId) || nodeIds.has(endId);
-        
+      // Filter edges: include edges where at least one endpoint is in the selected space (if space is selected)
+      // or edges that connect to our nodes (if viewing all spaces)
+      const relevantEdges = allEdges.filter((edge) => {
         if (!space) {
           // When viewing all spaces, include edges that connect any of our nodes
-          return connectsOurNodes;
+          const startId = `${edge.startNode.space}:${edge.startNode.externalId}`;
+          const endId = `${edge.endNode.space}:${edge.endNode.externalId}`;
+          return nodeIds.has(startId) || nodeIds.has(endId);
         }
         
-        // If space filter is set, include edges where:
-        // 1. At least one endpoint connects to our nodes, AND
-        // 2. At least one endpoint is in the selected space
-        // This ensures we capture edges within the space and edges connecting to nodes in other spaces
-        const hasNodeInSpace = edge.startNode.space === space || edge.endNode.space === space;
-        return connectsOurNodes && hasNodeInSpace;
+        // If space filter is set, include edges where at least one endpoint is in the selected space
+        // This captures edges within the space AND edges connecting to/from other spaces
+        return edge.startNode.space === space || edge.endNode.space === space;
       });
 
-      // Fetch assets
-      const assets: Asset[] = [];
-      try {
-        const assetsResponse = await client.assets.list({ limit: Math.min(limit, 1000) });
-        assets.push(...assetsResponse.items);
-        let assetCursor = assetsResponse.nextCursor;
-        while (assetCursor && assets.length < limit) {
-          const nextAssets = await client.assets.list({ limit: maxLimit, cursor: assetCursor });
-          assets.push(...nextAssets.items);
-          assetCursor = nextAssets.nextCursor;
+      // Collect node IDs from edges that we don't have yet (for cross-space connections)
+      const missingNodeIds = new Set<string>();
+      relevantEdges.forEach((edge) => {
+        const startId = `${edge.startNode.space}:${edge.startNode.externalId}`;
+        const endId = `${edge.endNode.space}:${edge.endNode.externalId}`;
+        if (!nodeIds.has(startId)) {
+          missingNodeIds.add(startId);
         }
-      } catch (error) {
-        console.warn('Failed to fetch assets:', error);
+        if (!nodeIds.has(endId)) {
+          missingNodeIds.add(endId);
+        }
+      });
+
+      // Fetch missing nodes that are connected via edges (for cross-space visualization)
+      if (missingNodeIds.size > 0 && missingNodeIds.size <= limit - nodes.length) {
+        const missingNodesArray = Array.from(missingNodeIds);
+        const nodesToFetch: Array<{ space: string; externalId: string }> = [];
+        
+        missingNodesArray.forEach((nodeId) => {
+          const [nodeSpace, ...externalIdParts] = nodeId.split(":");
+          const externalId = externalIdParts.join(":");
+          if (nodeSpace && externalId) {
+            nodesToFetch.push({ space: nodeSpace, externalId });
+          }
+        });
+
+        // Fetch missing nodes in batches (API limit is typically 1000 per request)
+        const batchSize = 100;
+        for (let i = 0; i < Math.min(nodesToFetch.length, limit - nodes.length); i += batchSize) {
+          const batch = nodesToFetch.slice(i, i + batchSize);
+          try {
+            const retrievedNodes = await client.instances.retrieve({
+              items: batch.map((nodeRef) => ({
+                externalId: nodeRef.externalId,
+                space: nodeRef.space,
+                instanceType: "node" as const,
+              })),
+            });
+            nodes.push(...retrievedNodes.items);
+          } catch (error) {
+            // If batch retrieval fails, try individual retrievals
+            console.warn(`Batch retrieval failed, trying individual nodes:`, error);
+            for (const nodeRef of batch) {
+              try {
+                const retrievedNodes = await client.instances.retrieve({
+                  items: [
+                    {
+                      externalId: nodeRef.externalId,
+                      space: nodeRef.space,
+                      instanceType: "node" as const,
+                    },
+                  ],
+                });
+                nodes.push(...retrievedNodes.items);
+              } catch (individualError) {
+                // Skip nodes that can't be retrieved (might not have access)
+                console.warn(`Failed to retrieve node ${nodeRef.space}:${nodeRef.externalId}:`, individualError);
+              }
+            }
+          }
+        }
       }
 
-      // Fetch time series
-      const timeseries: Timeseries[] = [];
-      try {
-        const timeseriesResponse = await client.timeseries.list({ limit: Math.min(limit, 1000) });
-        timeseries.push(...timeseriesResponse.items);
-        let tsCursor = timeseriesResponse.nextCursor;
-        while (tsCursor && timeseries.length < limit) {
-          const nextTS = await client.timeseries.list({ limit: maxLimit, cursor: tsCursor });
-          timeseries.push(...nextTS.items);
-          tsCursor = nextTS.nextCursor;
+      // Update nodeIds set with all nodes we now have (including fetched cross-space nodes)
+      const allNodeIds = new Set(
+        nodes.map((node) => `${node.space}:${node.externalId}`)
+      );
+
+      // Final filter: only include edges where both endpoints are in our node set
+      const edges = relevantEdges.filter((edge) => {
+        const startId = `${edge.startNode.space}:${edge.startNode.externalId}`;
+        const endId = `${edge.endNode.space}:${edge.endNode.externalId}`;
+        return allNodeIds.has(startId) && allNodeIds.has(endId);
+      });
+
+      // Update the original nodeIds to include all nodes for use in later calculations
+      // Clear and repopulate the existing Set
+      nodeIds.clear();
+      allNodeIds.forEach((id) => nodeIds.add(id));
+
+      // Convert asset nodes to Asset-like objects for compatibility with existing code
+      const assets: Asset[] = assetNodes.map((node) => {
+        // Extract asset properties from node properties
+        // Look for properties in the Asset view
+        const assetProps = node.properties
+          ? Object.values(node.properties).find((props) => props && typeof props === "object")
+          : null;
+
+        // Try to get ID from properties or generate from externalId
+        let assetId = 0;
+        if (assetProps && typeof assetProps === "object" && "id" in assetProps) {
+          assetId = assetProps.id as number;
+        } else if (assetProps && typeof assetProps === "object" && "externalId" in assetProps) {
+          // Try to parse externalId as number
+          const parsed = parseInt(assetProps.externalId as string);
+          assetId = isNaN(parsed) ? 0 : parsed;
+        } else {
+          // Use hash of externalId as fallback ID
+          assetId = Math.abs(
+            node.externalId.split("").reduce((acc, char) => {
+              return ((acc << 5) - acc + char.charCodeAt(0)) | 0;
+            }, 0)
+          );
         }
+
+        return {
+          id: assetId || Math.abs(node.externalId.length),
+          externalId: node.externalId,
+          name:
+            (assetProps &&
+              typeof assetProps === "object" &&
+              "name" in assetProps &&
+              (assetProps.name as string)) ||
+            node.externalId,
+          description:
+            (assetProps &&
+              typeof assetProps === "object" &&
+              "description" in assetProps &&
+              (assetProps.description as string)) ||
+            undefined,
+          parentId:
+            (assetProps &&
+              typeof assetProps === "object" &&
+              "parentId" in assetProps &&
+              (assetProps.parentId as number)) ||
+            undefined,
+          createdTime: node.createdTime,
+          lastUpdatedTime: node.lastUpdatedTime,
+        } as Asset;
+      });
+
+      // Fetch time series from data modeling view (ecdm_model:TimeSeriesExt:1.0.0)
+      const timeseries: Timeseries[] = [];
+      const timeseriesNodes: NodeDefinition[] = [];
+      try {
+        let tsCursor: string | undefined = undefined;
+        do {
+          const tsNodesResponse = await client.instances.list({
+            instanceType: "node",
+            limit: maxLimit,
+            cursor: tsCursor,
+            sources: [
+              {
+                source: {
+                  externalId: "TimeSeriesExt",
+                  space: "ecdm_model",
+                  type: "view",
+                  version: "1.0.0",
+                },
+              },
+            ],
+          });
+
+          timeseriesNodes.push(...tsNodesResponse.items);
+          tsCursor = tsNodesResponse.nextCursor;
+        } while (tsCursor && timeseriesNodes.length < limit);
+
+        // Add timeseries nodes to the main nodes array
+        nodes.push(...timeseriesNodes);
+
+        // Convert timeseries nodes to Timeseries-like objects for compatibility
+        timeseries.push(
+          ...timeseriesNodes.map((node) => {
+            const tsProps = node.properties
+              ? Object.values(node.properties).find((props) => props && typeof props === "object")
+              : null;
+
+            let tsId = 0;
+            if (tsProps && typeof tsProps === "object" && "id" in tsProps) {
+              tsId = tsProps.id as number;
+            } else {
+              tsId = Math.abs(
+                node.externalId.split("").reduce((acc, char) => {
+                  return ((acc << 5) - acc + char.charCodeAt(0)) | 0;
+                }, 0)
+              );
+            }
+
+            return {
+              id: tsId || Math.abs(node.externalId.length),
+              externalId: node.externalId,
+              name:
+                (tsProps &&
+                  typeof tsProps === "object" &&
+                  "name" in tsProps &&
+                  (tsProps.name as string)) ||
+                node.externalId,
+              description:
+                (tsProps &&
+                  typeof tsProps === "object" &&
+                  "description" in tsProps &&
+                  (tsProps.description as string)) ||
+                undefined,
+              assetId:
+                (tsProps &&
+                  typeof tsProps === "object" &&
+                  "assetId" in tsProps &&
+                  (tsProps.assetId as number)) ||
+                undefined,
+              unit:
+                (tsProps &&
+                  typeof tsProps === "object" &&
+                  "unit" in tsProps &&
+                  (tsProps.unit as string)) ||
+                undefined,
+              createdTime: node.createdTime,
+              lastUpdatedTime: node.lastUpdatedTime,
+            } as Timeseries;
+          })
+        );
       } catch (error) {
-        console.warn('Failed to fetch time series:', error);
+        console.warn("Failed to fetch time series from view:", error);
+        // Fallback to traditional API
+        try {
+          const timeseriesResponse = await client.timeseries.list({ limit: Math.min(limit, 1000) });
+          timeseries.push(...timeseriesResponse.items);
+        } catch (fallbackError) {
+          console.warn("Failed to fetch time series from traditional API:", fallbackError);
+        }
       }
 
       // Build CDF resources map
@@ -279,11 +498,17 @@ export function useInstances(
         console.log('Instance Data Debug:', {
           space: space || 'all',
           totalNodes: nodes.length,
+          nodesFromSelectedSpace: space ? nodes.filter(n => n.space === space).length : nodes.length,
+          nodesFromOtherSpaces: space ? nodes.filter(n => n.space !== space).length : 0,
           totalEdgesFetched: allEdges.length,
+          relevantEdges: relevantEdges.length,
           filteredEdges: edges.length,
+          edgesInSelectedSpace: space ? edges.filter(e => e.startNode.space === space || e.endNode.space === space).length : edges.length,
+          crossSpaceEdges: space ? edges.filter(e => e.startNode.space !== space && e.endNode.space !== space).length : 0,
           assets: assets.length,
           timeseries: timeseries.length,
           connections: connections.length,
+          missingNodeIdsCount: missingNodeIds ? missingNodeIds.size : 0,
         });
       }
 
@@ -297,10 +522,10 @@ export function useInstances(
         const startId = `${edge.startNode.space}:${edge.startNode.externalId}`;
         const endId = `${edge.endNode.space}:${edge.endNode.externalId}`;
 
-        if (nodeIds.has(startId)) {
+        if (allNodeIds.has(startId)) {
           connectedNodeIds.add(startId);
         }
-        if (nodeIds.has(endId)) {
+        if (allNodeIds.has(endId)) {
           connectedNodeIds.add(endId);
         }
       });
@@ -313,17 +538,34 @@ export function useInstances(
         }
       });
 
-      // Limit nodes to requested limit (but keep all edges that connect to these nodes)
-      const limitedNodes = nodes.slice(0, limit);
+      // Update nodeIds reference for later use (allNodeIds includes fetched cross-space nodes)
+      // Note: nodeIds was already declared earlier, so we'll use allNodeIds directly where needed
+
+      // When space is selected, prioritize nodes from that space, but include connected nodes from other spaces
+      // When viewing all spaces, just limit to the requested limit
+      let limitedNodes: NodeDefinition[];
+      if (space) {
+        // Prioritize nodes from the selected space, then add connected nodes from other spaces
+        const spaceNodes = nodes.filter((n) => n.space === space);
+        const otherSpaceNodes = nodes.filter((n) => n.space !== space);
+        // Include all space nodes (up to limit) and connected nodes from other spaces
+        limitedNodes = [
+          ...spaceNodes.slice(0, limit),
+          ...otherSpaceNodes.slice(0, Math.max(0, limit - spaceNodes.length)),
+        ];
+      } else {
+        limitedNodes = nodes.slice(0, limit);
+      }
+      
       const limitedNodeIds = new Set(
         limitedNodes.map((node) => `${node.space}:${node.externalId}`)
       );
 
-      // Keep only edges that connect to our limited nodes
+      // Keep only edges where both endpoints are in our limited node set
       const limitedEdges = edges.filter((edge) => {
         const startId = `${edge.startNode.space}:${edge.startNode.externalId}`;
         const endId = `${edge.endNode.space}:${edge.endNode.externalId}`;
-        return limitedNodeIds.has(startId) || limitedNodeIds.has(endId);
+        return limitedNodeIds.has(startId) && limitedNodeIds.has(endId);
       });
 
       // Recalculate connected/unconnected based on limited nodes
