@@ -1,0 +1,17 @@
+{
+  "name": "My Analytics App",
+  "description": "Adnalytics Dashboard",
+  "externalId": "my-analytics-app",
+  "versionTag": "0.0.1",
+  "deployments": [
+    {
+      "org": "cog-hackathon",
+      "project": "qs-agents-sandbox",
+      "baseUrl": "https://bluefield.cognitedata.com",
+      "published": false,
+      "deployClientId": "",
+      "deploySecretName": "cog-hackathon_qs-agents-sandbox_bluefield"
+    }
+  ]
+}
+
