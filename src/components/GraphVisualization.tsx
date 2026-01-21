@@ -1,34 +1,47 @@
 import { useMemo, useRef, useEffect } from "react";
 import ForceGraph2D from "react-force-graph-2d";
-import type { NodeDefinition, EdgeDefinition } from "@cognite/sdk";
+import type { NodeDefinition, EdgeDefinition, Asset, Timeseries } from "@cognite/sdk";
+
+interface Connection {
+  from: string;
+  to: string;
+  type: "edge" | "asset-relation" | "timeseries-asset" | "node-asset" | "node-timeseries";
+}
 
 interface GraphNode {
   id: string;
-  externalId: string;
-  space: string;
+  label: string;
+  type: "node" | "asset" | "timeseries";
   isConnected: boolean;
-  node: NodeDefinition;
+  data: NodeDefinition | Asset | Timeseries;
 }
 
 interface GraphLink {
   source: string;
   target: string;
-  edge: EdgeDefinition;
+  type: string;
+  color: string;
 }
 
 interface GraphVisualizationProps {
   nodes: NodeDefinition[];
   edges: EdgeDefinition[];
+  assets: Asset[];
+  timeseries: Timeseries[];
+  connections: Connection[];
   connectedNodeIds: Set<string>;
   showConnected: boolean;
   showUnconnected: boolean;
   selectedNodeId?: string | null;
-  onNodeClick?: (node: NodeDefinition | null) => void;
+  onNodeClick?: (data: NodeDefinition | Asset | Timeseries | null) => void;
 }
 
 export function GraphVisualization({
   nodes,
   edges,
+  assets,
+  timeseries,
+  connections,
   connectedNodeIds,
   showConnected,
   showUnconnected,
@@ -37,37 +50,89 @@ export function GraphVisualization({
 }: GraphVisualizationProps) {
   const graphRef = useRef<any>();
 
-  // Transform nodes and edges for the graph
+  // Transform all entities and connections for the graph
   const { graphNodes, graphLinks } = useMemo(() => {
     const nodeMap = new Map<string, GraphNode>();
-    const filteredNodes = nodes.filter((node) => {
-      const nodeId = `${node.space}:${node.externalId}`;
-      const isConnected = connectedNodeIds.has(nodeId);
-      return (isConnected && showConnected) || (!isConnected && showUnconnected);
+    const allConnections = new Set<string>();
+
+    // Add data modeling nodes
+    nodes.forEach((node) => {
+      const nodeId = `node:${node.space}:${node.externalId}`;
+      const isConnected = connectedNodeIds.has(`${node.space}:${node.externalId}`);
+      
+      if ((isConnected && showConnected) || (!isConnected && showUnconnected)) {
+        nodeMap.set(nodeId, {
+          id: nodeId,
+          label: node.externalId,
+          type: "node",
+          isConnected,
+          data: node,
+        });
+      }
     });
 
-    filteredNodes.forEach((node) => {
-      const nodeId = `${node.space}:${node.externalId}`;
-      const isConnected = connectedNodeIds.has(nodeId);
-      nodeMap.set(nodeId, {
-        id: nodeId,
-        externalId: node.externalId,
-        space: node.space,
-        isConnected,
-        node,
-      });
+    // Add assets
+    assets.forEach((asset) => {
+      const assetId = `asset:${asset.id}`;
+      const isConnected = connections.some(
+        (c) => c.from === assetId || c.to === assetId
+      );
+      
+      if ((isConnected && showConnected) || (!isConnected && showUnconnected)) {
+        nodeMap.set(assetId, {
+          id: assetId,
+          label: asset.name || asset.externalId || `Asset ${asset.id}`,
+          type: "asset",
+          isConnected,
+          data: asset,
+        });
+      }
     });
 
-    const links: GraphLink[] = edges
-      .map((edge) => {
-        const sourceId = `${edge.startNode.space}:${edge.startNode.externalId}`;
-        const targetId = `${edge.endNode.space}:${edge.endNode.externalId}`;
+    // Add time series
+    timeseries.forEach((ts) => {
+      const tsId = `timeseries:${ts.id}`;
+      const isConnected = connections.some(
+        (c) => c.from === tsId || c.to === tsId
+      );
+      
+      if ((isConnected && showConnected) || (!isConnected && showUnconnected)) {
+        nodeMap.set(tsId, {
+          id: tsId,
+          label: ts.name || ts.externalId || `TS ${ts.id}`,
+          type: "timeseries",
+          isConnected,
+          data: ts,
+        });
+      }
+    });
 
-        if (nodeMap.has(sourceId) && nodeMap.has(targetId)) {
+    // Build links from connections
+    const links: GraphLink[] = connections
+      .map((conn) => {
+        const fromNode = nodeMap.get(conn.from);
+        const toNode = nodeMap.get(conn.to);
+
+        if (fromNode && toNode) {
+          // Determine link color based on connection type
+          let color = "rgba(100, 100, 100, 0.3)";
+          if (conn.type === "edge") {
+            color = "rgba(59, 130, 246, 0.5)"; // Blue for data model edges
+          } else if (conn.type === "asset-relation") {
+            color = "rgba(16, 185, 129, 0.5)"; // Green for asset hierarchy
+          } else if (conn.type === "timeseries-asset") {
+            color = "rgba(245, 158, 11, 0.5)"; // Orange for TS to asset
+          } else if (conn.type === "node-asset") {
+            color = "rgba(139, 92, 246, 0.5)"; // Purple for node to asset
+          } else if (conn.type === "node-timeseries") {
+            color = "rgba(236, 72, 153, 0.5)"; // Pink for node to TS
+          }
+
           return {
-            source: sourceId,
-            target: targetId,
-            edge,
+            source: conn.from,
+            target: conn.to,
+            type: conn.type,
+            color,
           };
         }
         return null;
@@ -78,11 +143,20 @@ export function GraphVisualization({
       graphNodes: Array.from(nodeMap.values()),
       graphLinks: links,
     };
-  }, [nodes, edges, connectedNodeIds, showConnected, showUnconnected]);
+  }, [
+    nodes,
+    edges,
+    assets,
+    timeseries,
+    connections,
+    connectedNodeIds,
+    showConnected,
+    showUnconnected,
+  ]);
 
   // Handle node click
   const handleNodeClick = (node: GraphNode) => {
-    onNodeClick?.(node.node);
+    onNodeClick?.(node.data);
   };
 
   // Center on selected node
@@ -108,27 +182,63 @@ export function GraphVisualization({
     <ForceGraph2D
       ref={graphRef}
       graphData={{ nodes: graphNodes, links: graphLinks }}
-      nodeLabel={(node: GraphNode) =>
-        `${node.externalId}\nSpace: ${node.space}\n${
-          node.isConnected ? "Connected" : "Isolated"
-        }`
-      }
-      nodeColor={(node: GraphNode) =>
-        node.isConnected ? "#10b981" : "#ef4444"
-      }
-      nodeVal={(node: GraphNode) => (node.isConnected ? 5 : 3)}
-      linkColor={() => "rgba(100, 100, 100, 0.3)"}
-      linkWidth={1}
+      nodeLabel={(node: GraphNode) => {
+        if (node.type === "node") {
+          const n = node.data as NodeDefinition;
+          return `${node.label}\nType: Node\nSpace: ${n.space}\n${
+            node.isConnected ? "Connected" : "Isolated"
+          }`;
+        } else if (node.type === "asset") {
+          const a = node.data as Asset;
+          return `${node.label}\nType: Asset\nID: ${a.id}\n${
+            node.isConnected ? "Connected" : "Isolated"
+          }`;
+        } else {
+          const ts = node.data as Timeseries;
+          return `${node.label}\nType: Time Series\nID: ${ts.id}\n${
+            node.isConnected ? "Connected" : "Isolated"
+          }`;
+        }
+      }}
+      nodeColor={(node: GraphNode) => {
+        if (node.type === "node") {
+          return node.isConnected ? "#10b981" : "#ef4444"; // Green/Red for nodes
+        } else if (node.type === "asset") {
+          return node.isConnected ? "#3b82f6" : "#93c5fd"; // Blue for assets
+        } else {
+          return node.isConnected ? "#f59e0b" : "#fcd34d"; // Orange for time series
+        }
+      }}
+      nodeVal={(node: GraphNode) => {
+        if (node.type === "node") {
+          return node.isConnected ? 6 : 4;
+        } else if (node.type === "asset") {
+          return node.isConnected ? 5 : 3;
+        } else {
+          return node.isConnected ? 4 : 2;
+        }
+      }}
+      linkColor={(link: GraphLink) => link.color}
+      linkWidth={2}
       linkDirectionalArrowLength={6}
       linkDirectionalArrowRelPos={1}
       onNodeClick={handleNodeClick}
       nodeCanvasObject={(node: GraphNode, ctx: CanvasRenderingContext2D) => {
-        const label = node.externalId;
-        const fontSize = 10;
+        const label = node.label.length > 20 ? node.label.substring(0, 20) + "..." : node.label;
+        const fontSize = node.type === "node" ? 10 : 9;
         ctx.font = `${fontSize}px Sans-Serif`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillStyle = node.isConnected ? "#10b981" : "#ef4444";
+        
+        // Set color based on type
+        if (node.type === "node") {
+          ctx.fillStyle = node.isConnected ? "#10b981" : "#ef4444";
+        } else if (node.type === "asset") {
+          ctx.fillStyle = node.isConnected ? "#3b82f6" : "#93c5fd";
+        } else {
+          ctx.fillStyle = node.isConnected ? "#f59e0b" : "#fcd34d";
+        }
+        
         ctx.fillText(label, node.x || 0, (node.y || 0) + 8);
       }}
       cooldownTicks={100}

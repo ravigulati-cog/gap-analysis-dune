@@ -17,14 +17,14 @@ import {
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
-import type { NodeDefinition } from "@cognite/sdk";
+import type { NodeDefinition, Asset, Timeseries } from "@cognite/sdk";
 
 function App() {
   const { sdk, isLoading: isDuneLoading } = useDune();
   const [selectedSpace, setSelectedSpace] = useState<string>("all");
   const [showConnected, setShowConnected] = useState(true);
   const [showUnconnected, setShowUnconnected] = useState(true);
-  const [selectedNode, setSelectedNode] = useState<NodeDefinition | null>(null);
+  const [selectedNode, setSelectedNode] = useState<NodeDefinition | Asset | Timeseries | null>(null);
 
   const { data: spaces, isLoading: isSpacesLoading } = useSpaces(sdk);
   const { data: spaceAnalysis } = useSpaceAnalysis(sdk);
@@ -264,16 +264,19 @@ function App() {
 
             {instancesData && (
               <>
-                {instancesData.edges.length === 0 && instancesData.nodes.length > 0 && (
+                {instancesData.connections.length === 0 && 
+                 instancesData.nodes.length > 0 && 
+                 instancesData.assets.length === 0 && 
+                 instancesData.timeseries.length === 0 && (
                   <Card className="border-yellow-200 bg-yellow-50">
                     <CardContent className="pt-6">
                       <div className="text-yellow-800">
-                        <div className="font-semibold mb-2">⚠️ No Edges Found</div>
+                        <div className="font-semibold mb-2">⚠️ No Connections Found</div>
                         <div className="text-sm">
-                          Found {instancesData.nodes.length} nodes but 0 edges. This could mean:
+                          Found {instancesData.nodes.length} nodes but 0 connections. This could mean:
                           <ul className="list-disc list-inside mt-2 space-y-1">
                             <li>There are no relationships (edges) defined in this space</li>
-                            <li>Edges exist in other spaces that connect to these nodes</li>
+                            <li>No assets or time series are connected to these nodes</li>
                             <li>Try selecting "All Spaces" to see cross-space relationships</li>
                           </ul>
                         </div>
@@ -284,16 +287,21 @@ function App() {
                 <ConnectivityStats
                   nodes={instancesData.nodes}
                   edges={instancesData.edges}
+                  assets={instancesData.assets}
+                  timeseries={instancesData.timeseries}
+                  connections={instancesData.connections}
                   connectedNodeIds={instancesData.connectedNodeIds}
                   unconnectedNodeIds={instancesData.unconnectedNodeIds}
+                  connectedAssetIds={instancesData.connectedAssetIds}
+                  connectedTimeseriesIds={instancesData.connectedTimeseriesIds}
                 />
 
                 <Card>
                   <CardHeader>
                     <CardTitle>Graph Visualization</CardTitle>
                     <CardDescription>
-                      Interactive graph showing node relationships. Green nodes
-                      are connected, red nodes are isolated.
+                      Interactive graph showing relationships between nodes (green/red), assets (blue), and time series (orange). 
+                      Connections include data model edges, asset hierarchies, and cross-resource links.
                     </CardDescription>
                   </CardHeader>
                   <CardContent>
@@ -310,12 +318,21 @@ function App() {
                         <GraphVisualization
                           nodes={instancesData.nodes}
                           edges={instancesData.edges}
+                          assets={instancesData.assets}
+                          timeseries={instancesData.timeseries}
+                          connections={instancesData.connections}
                           connectedNodeIds={instancesData.connectedNodeIds}
                           showConnected={showConnected}
                           showUnconnected={showUnconnected}
                           selectedNodeId={
                             selectedNode
-                              ? `${selectedNode.space}:${selectedNode.externalId}`
+                              ? selectedNode && 'space' in selectedNode
+                                ? `node:${selectedNode.space}:${selectedNode.externalId}`
+                                : selectedNode && 'id' in selectedNode && 'name' in selectedNode
+                                  ? `asset:${selectedNode.id}`
+                                  : selectedNode && 'id' in selectedNode && 'externalId' in selectedNode
+                                    ? `timeseries:${selectedNode.id}`
+                                    : null
                               : null
                           }
                           onNodeClick={setSelectedNode}

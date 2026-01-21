@@ -1,28 +1,55 @@
 import { useMemo } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import type { NodeDefinition, EdgeDefinition } from "@cognite/sdk";
+import type { NodeDefinition, EdgeDefinition, Asset, Timeseries } from "@cognite/sdk";
+
+interface Connection {
+  from: string;
+  to: string;
+  type: "edge" | "asset-relation" | "timeseries-asset" | "node-asset" | "node-timeseries";
+}
 
 interface ConnectivityStatsProps {
   nodes: NodeDefinition[];
   edges: EdgeDefinition[];
+  assets: Asset[];
+  timeseries: Timeseries[];
+  connections: Connection[];
   connectedNodeIds: Set<string>;
   unconnectedNodeIds: Set<string>;
+  connectedAssetIds: Set<number>;
+  connectedTimeseriesIds: Set<number>;
 }
 
 export function ConnectivityStats({
   nodes,
   edges,
+  assets,
+  timeseries,
+  connections,
   connectedNodeIds,
   unconnectedNodeIds,
+  connectedAssetIds,
+  connectedTimeseriesIds,
 }: ConnectivityStatsProps) {
   const stats = useMemo(() => {
     const totalNodes = nodes.length;
     const connectedNodes = connectedNodeIds.size;
     const unconnectedNodes = unconnectedNodeIds.size;
     const totalEdges = edges.length;
+    const totalAssets = assets.length;
+    const totalTimeseries = timeseries.length;
+    const connectedAssets = connectedAssetIds.size;
+    const connectedTimeseries = connectedTimeseriesIds.size;
+    const totalConnections = connections.length;
+    
     const connectivityPercentage =
       totalNodes > 0 ? (connectedNodes / totalNodes) * 100 : 0;
+    const assetConnectivityPercentage =
+      totalAssets > 0 ? (connectedAssets / totalAssets) * 100 : 0;
+    const tsConnectivityPercentage =
+      totalTimeseries > 0 ? (connectedTimeseries / totalTimeseries) * 100 : 0;
+    
     const avgEdgesPerConnected =
       connectedNodes > 0 ? totalEdges / connectedNodes : 0;
 
@@ -31,10 +58,27 @@ export function ConnectivityStats({
       connectedNodes,
       unconnectedNodes,
       totalEdges,
+      totalAssets,
+      totalTimeseries,
+      connectedAssets,
+      connectedTimeseries,
+      totalConnections,
       connectivityPercentage,
+      assetConnectivityPercentage,
+      tsConnectivityPercentage,
       avgEdgesPerConnected,
     };
-  }, [nodes.length, edges.length, connectedNodeIds.size, unconnectedNodeIds.size]);
+  }, [
+    nodes.length,
+    edges.length,
+    assets.length,
+    timeseries.length,
+    connections.length,
+    connectedNodeIds.size,
+    unconnectedNodeIds.size,
+    connectedAssetIds.size,
+    connectedTimeseriesIds.size,
+  ]);
 
   return (
     <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -44,7 +88,27 @@ export function ConnectivityStats({
         </CardHeader>
         <CardContent>
           <div className="text-2xl font-bold">{stats.totalNodes}</div>
-          <CardDescription>Nodes in the data model</CardDescription>
+          <CardDescription>Data model nodes</CardDescription>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+          <CardTitle className="text-sm font-medium">Total Assets</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="text-2xl font-bold text-blue-600">{stats.totalAssets}</div>
+          <CardDescription>CDF assets</CardDescription>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+          <CardTitle className="text-sm font-medium">Total Time Series</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="text-2xl font-bold text-orange-600">{stats.totalTimeseries}</div>
+          <CardDescription>CDF time series</CardDescription>
         </CardContent>
       </Card>
 
@@ -76,11 +140,39 @@ export function ConnectivityStats({
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <CardTitle className="text-sm font-medium">Total Edges</CardTitle>
+          <CardTitle className="text-sm font-medium">Total Connections</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="text-2xl font-bold">{stats.totalEdges}</div>
-          <CardDescription>Relationships between nodes</CardDescription>
+          <div className="text-2xl font-bold">{stats.totalConnections}</div>
+          <CardDescription>All relationships (edges, asset links, etc.)</CardDescription>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+          <CardTitle className="text-sm font-medium">Connected Assets</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="text-2xl font-bold text-blue-600">
+            {stats.connectedAssets}
+          </div>
+          <CardDescription>
+            Assets with relationships ({stats.assetConnectivityPercentage.toFixed(1)}%)
+          </CardDescription>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+          <CardTitle className="text-sm font-medium">Connected Time Series</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="text-2xl font-bold text-orange-600">
+            {stats.connectedTimeseries}
+          </div>
+          <CardDescription>
+            Time series with relationships ({stats.tsConnectivityPercentage.toFixed(1)}%)
+          </CardDescription>
         </CardContent>
       </Card>
 
